@@ -34,3 +34,5 @@ dialog[open] { animation: dialog-fade .16s ease-out; }
 #chatLimits{margin:20px 0 24px} #chatLimits h2{margin:0} #chatLimits .field-hint{margin:0}
 
 #chatsPage [hidden]{display:none!important}
+
+.backup-settings{margin-top:24px}
