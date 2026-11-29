@@ -1,5 +1,5 @@
 // HTTP routes are registered separately from process startup.
-module.exports = function registerRoutes(app, { pool, worker, ai, alerts, dealFilters, getWorker }) {
+module.exports = function registerRoutes(app, { pool, worker, ai, alerts, dealFilters, getWorker, imageStorage }) {
 function validate(b) {
   const marketplaces = ['Kijiji', 'eBay', 'Facebook Marketplace'];
   if (typeof b.searchTerm !== 'string' || !b.searchTerm.trim() || b.searchTerm.trim().length > 150) return 'Enter a search term (up to 150 characters).';
@@ -54,7 +54,7 @@ app.patch('/api/monitors/:id/state', async (req,res) => {
   } catch(e) { if(connection) await connection.rollback().catch(()=>{});console.error(e);res.status(503).json({error:'Could not change monitor state.'}); }
   finally { if(connection) connection.release(); }
 });
-const aiRows=`SELECT d.id,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,d.listing_status,d.first_seen,d.last_seen,d.thumbnail IS NOT NULL AS has_image,m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,r.fingerprint AS reviewed_fingerprint,r.verdict,r.reason,r.error AS ai_error FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id JOIN monitors m ON m.id=dm.monitor_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id`;
+const aiRows=`SELECT d.id,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,d.listing_status,d.first_seen,d.last_seen,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,r.fingerprint AS reviewed_fingerprint,r.verdict,r.reason,r.error AS ai_error FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id JOIN monitors m ON m.id=dm.monitor_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id`;
 function reviewed(row,settings){if(!dealFilters.matches(row,row.filter_options))return {status:'not_reviewed',reason:null,error:null};if(!settings.enabled || !settings.apiKey)return {status:'disabled',reason:null,error:null};let matches=false;try{matches=ai.matchesFingerprint(row,settings);}catch{}return {status:matches?(row.verdict || 'pending'):'pending',reason:matches?row.reason:null,error:matches?row.ai_error:null};}
 app.get('/api/deals/summary', async (req,res) => {try{const kind=req.query.kind==='items'?'items':'deals';const monitors=await pool.query('SELECT id FROM monitors');const rows=await pool.query(aiRows);const settings=ai.getSettings();const counts=new Map(monitors.map(m=>[m.id,0]));for(const row of rows)if(kind==='items'||(dealFilters.matches(row,row.filter_options)&&reviewed(row,settings).status==='deal'))counts.set(row.monitor_id,counts.get(row.monitor_id)+1);res.json([...counts].map(([id,deal_count])=>({id,deal_count})));}catch(e){console.error(e);res.status(503).json({error:'Could not load counts.'});}});
 app.get('/api/alerts', (req,res)=>res.json(alerts.publicSettings()));
@@ -98,7 +98,7 @@ app.put('/api/deals/:id/status',async(req,res)=>{
     res.json({status:rows[0].listing_status});
   }catch(e){console.error(e);res.status(503).json({error:'Could not save listing status.'});}
 });
-app.get('/api/deals/:id/image', async(req,res)=>{if(!/^\d+$/.test(req.params.id))return res.sendStatus(400);try{const rows=await pool.query('SELECT thumbnail FROM deals WHERE id=? AND thumbnail IS NOT NULL',[req.params.id]);if(!rows.length)return res.sendStatus(404);res.type('image/jpeg').set('Cache-Control','private, max-age=86400').send(rows[0].thumbnail);}catch(e){res.sendStatus(503);}});
+app.get('/api/deals/:id/image', async(req,res)=>{if(!/^\d+$/.test(req.params.id))return res.sendStatus(400);try{const rows=await pool.query('SELECT thumbnail,thumbnail_key FROM deals WHERE id=? AND (thumbnail IS NOT NULL OR thumbnail_key IS NOT NULL)',[req.params.id]);if(!rows.length)return res.sendStatus(404);const image=rows[0].thumbnail||await imageStorage.get(rows[0].thumbnail_key);res.type('image/jpeg').set('Cache-Control','private, max-age=86400').send(image);}catch(e){res.sendStatus(503);}});
 app.get('/api/deals', async (req,res) => {
   const monitor=req.query.monitor_id, source=req.query.source, listingStatus=req.query.status,kind=req.query.kind==='items'?'items':'deals';
   if(monitor!==undefined && !/^\d+$/.test(monitor)) return res.status(400).json({error:'Invalid monitor ID.'});
