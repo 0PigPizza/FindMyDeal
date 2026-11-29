@@ -32,3 +32,5 @@ dialog[open] { animation: dialog-fade .16s ease-out; }
 .instant-search-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.instant-settings-body fieldset{border:0;padding:0;margin:18px 0}.instant-settings-body legend{font-weight:650;margin-bottom:8px}.instant-settings-body .field{margin:12px 0}
 
 #chatLimits{margin:20px 0 24px} #chatLimits h2{margin:0} #chatLimits .field-hint{margin:0}
+
+#chatsPage [hidden]{display:none!important}
