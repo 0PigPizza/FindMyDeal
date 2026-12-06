@@ -27,6 +27,10 @@ FIREFOX = pathlib.Path(os.environ.get('FMD_FIREFOX_PATH', RUNTIME / 'lib/firefox
 CONFIG = ROOT / 'facebook_test_config.json'
 DISTANCES = (1, 2, 5, 10, 20, 40, 60, 80, 100, 250, 500)
 
+class ElementClickIntercepted(RuntimeError):
+    pass
+
+
 class WebDriver:
     def __init__(self, base):
         self.base = base
@@ -43,16 +47,30 @@ class WebDriver:
                 return json.load(response)['value']
         except urllib.error.HTTPError as exc:
             try:
-                message = json.load(exc).get('value', {}).get('message', '')
+                error = json.load(exc).get('value', {})
+                message = error.get('message', '')
+                code = error.get('error')
             except (ValueError, AttributeError):
                 message = ''
-            raise RuntimeError(message or f'WebDriver HTTP {exc.code}') from exc
+                code = None
+            error_type = ElementClickIntercepted if code == 'element click intercepted' else RuntimeError
+            raise error_type(message or f'WebDriver HTTP {exc.code}') from exc
 
     def execute(self, script, *args):
         return self.request('POST', f'/session/{self.session}/execute/sync', {'script': script, 'args': list(args)})
 
     def click(self, element):
         self.request('POST', f"/session/{self.session}/element/{element['element-6066-11e4-a52e-4f735466cecf']}/click", {})
+
+    def click_at(self, x, y):
+        self.request('POST', f'/session/{self.session}/actions', {'actions': [{
+            'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+            'actions': [
+                {'type': 'pointerMove', 'origin': 'viewport', 'x': x, 'y': y},
+                {'type': 'pointerDown', 'button': 0},
+                {'type': 'pointerUp', 'button': 0},
+            ],
+        }]})
 
     def type_text(self, element, text):
         element_id = element['element-6066-11e4-a52e-4f735466cecf']
@@ -159,6 +177,42 @@ def load_config():
     return config
 
 
+FIND_RADIUS = r"""const radius = [...arguments[0].querySelectorAll('[role=combobox]')].find(e => {
+    const label = e.getAttribute('aria-label') || '';
+    const labelled = (e.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' ');
+    return e.getClientRects().length && /\bradius\b/i.test(label + ' ' + labelled + ' ' + (e.innerText || ''));
+});"""
+
+RADIUS_CLICK_POINT = FIND_RADIUS + """
+if (!radius) return null;
+const rect = radius.getClientRects()[0];
+const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+if (left >= right || top >= bottom) return null;
+for (const yFraction of [.5, .15, .85]) {
+    const y = Math.floor(top + (bottom - top) * yFraction);
+    for (const xFraction of [.5, .15, .85]) {
+        const x = Math.floor(left + (right - left) * xFraction);
+        if (radius.contains(document.elementFromPoint(x, y))) return [x, y];
+    }
+}
+return null;"""
+
+
+def open_radius_selector(driver, dialog):
+    radius = driver.wait_for(FIND_RADIUS + 'return radius || null;', args=(dialog,))
+    if not radius:
+        raise RuntimeError('Could not find Facebook’s distance selector.')
+    try:
+        driver.click(radius)
+    except ElementClickIntercepted as exc:
+        # Firefox clicks the center of the element. Find a point the radius control actually receives.
+        point = driver.wait_for(RADIUS_CLICK_POINT, timeout=5, args=(dialog,))
+        if point is None:
+            raise RuntimeError('Facebook’s distance selector is covered. Check the Facebook source browser.') from exc
+        driver.click_at(*point)
+
+
 def apply_location(driver, location, distance):
     if not location and distance is None:
         return
@@ -185,13 +239,7 @@ def apply_location(driver, location, distance):
         if not choice: raise RuntimeError(f'Facebook did not suggest a matching location for {location!r}. Try a more specific city.')
         driver.click(choice)
     if distance is not None:
-        radius=driver.wait_for("""return [...arguments[0].querySelectorAll('[role=combobox]')].find(e => {
-            const label = e.getAttribute('aria-label') || '';
-            const labelled = (e.getAttribute('aria-labelledby') || '').split(/\\s+/).map(id => document.getElementById(id)?.textContent || '').join(' ');
-            return e.getClientRects().length && /\\bradius\\b/i.test(label + ' ' + labelled + ' ' + (e.innerText || ''));
-        }) || null;""", args=(dialog,))
-        if not radius: raise RuntimeError('Could not find Facebook’s distance selector.')
-        driver.click(radius)
+        open_radius_selector(driver, dialog)
         option_script="""const n=String(arguments[0]); return [...document.querySelectorAll('[role=option]')].find(e=>e.getClientRects().length && e.innerText.trim().startsWith(n+' ') && e.innerText.trim().toLowerCase().includes('kilometer')) || null;"""
         option=None
         deadline=time.monotonic()+10

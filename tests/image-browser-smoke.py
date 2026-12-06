@@ -10,8 +10,25 @@ import threading
 import time
 import urllib.error
 sys.path.insert(0, '/app')
-from facebook_search_test import WebDriver
+from facebook_search_test import WebDriver, apply_location
 from kijiji_search_test import SEARCH_STATE
+
+FACEBOOK_RADIUS = '''
+<style>
+  #radius-row { position: relative; }
+  #radius { display: block; width: 240px; height: 40px; }
+  #cover { position: absolute; top: 0; left: 80px; width: 80px; height: 40px; }
+</style>
+<button aria-label="Location: within 10 km" onclick="picker.hidden = false">Location</button>
+<div id="picker" role="dialog" hidden>
+  <input aria-label="Location">
+  <div id="radius-row">
+    <label id="radius" role="combobox" aria-label="Radius" onclick="distance.hidden = false">10 km</label>
+    <div id="cover"></div>
+  </div>
+  <button id="distance" role="option" hidden onclick="apply.setAttribute('aria-disabled', 'false')">20 kilometers</button>
+  <button id="apply" aria-disabled="true" onclick="document.body.dataset.radius = '20'">Apply</button>
+</div>'''
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -21,7 +38,8 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             time.sleep(5); return
         self.send_response(200); self.send_header('Content-Type','text/html'); self.end_headers()
         body = {'/canonical': '<h3><a data-testid="listing-link" href="/123">Item</a></h3><img src="/slow">',
-                '/empty': '<p>No results for test</p>', '/blocked': '<p>Access denied</p>'}.get(self.path, '<p>loading</p>')
+                '/empty': '<p>No results for test</p>', '/blocked': '<p>Access denied</p>',
+                '/facebook-radius': FACEBOOK_RADIUS}.get(self.path, '<p>loading</p>')
         self.wfile.write(body.encode())
     def log_message(self, *args): pass
 
@@ -52,6 +70,11 @@ try:
                 if path == '/empty': assert result['links'] == []
             previous=driver.execute('return performance.timeOrigin;');driver.navigate(base+'/stalled')
             assert driver.wait_for(SEARCH_STATE,timeout=1,args=(base+'/stalled',previous,False,None)) is None
+            if cycle == 0:
+                print('fixture: /facebook-radius', flush=True)
+                driver.navigate(base+'/facebook-radius')
+                apply_location(driver, '', 20)
+                assert driver.execute('return document.body.dataset.radius;') == '20'
             driver.request('DELETE','/session/'+driver.session);driver.session=None
 finally:
     proc.terminate()
