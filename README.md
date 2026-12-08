@@ -4,7 +4,7 @@ Run `npm install` and `npm start`, then open http://localhost:3000. MariaDB must
 
 Instant search provides optional additional settings for price, distance, results per marketplace, sorting, listing filters, and AI deal-review instructions. These settings apply to both Quick and AI search; explicit settings override AI-inferred values. Marketplace distance restrictions still apply, and larger result limits can take longer.
 
-Monitors search their selected sources while the app is running, using each marketplace's default location. Each source checks up to the monitor's item limit (maximum 30) per run and saves found listings under Deals. Marketplaces search in parallel. Each marketplace searches one monitor at a time and uses the same adjustable delay between search starts. Stopping all monitors resets the normal delay; marketplace blocks still apply. Low, normal, and high priorities receive search turns in a 1:2:4 ratio within each marketplace when they are all eligible. Each search loads at most three listing pages in parallel. If a source needs sign-in or a filter is unsupported, the monitor card shows the error. For a distance filter, eBay needs a default postal code saved in its source browser and a supported distance.
+Monitors search their selected sources while the app is running, using each marketplace's default location. Each source checks up to the monitor's item limit (maximum 30) per run and saves found listings under Deals. Due background checks queue, with one marketplace check running at a time by default. Each marketplace searches one monitor at a time and follows the adjustable delay between its search starts. Stopping all monitors resets the normal delay; marketplace blocks still apply. Low, normal, and high priorities receive search turns in a 1:2:4 ratio within each marketplace when they are all eligible. Background Facebook and Kijiji checks load at most two listing pages at a time by default. Instant Search pauses background checks and searches its selected marketplaces in parallel. If a source needs sign-in or a filter is unsupported, the monitor card shows the error. For a distance filter, eBay needs a default postal code saved in its source browser and a supported distance.
 
 eBay monitors use eBay.ca, with search price limits and distances in Canadian dollars and kilometres. Prices explicitly shown in US dollars are converted using the Bank of Canada's daily exchange rate. eBay search results are used to reuse recently fetched details for unchanged listings; full details are refreshed after 24 hours or when the result card changes. Listing pages are fetched one at a time.
 
@@ -17,6 +17,16 @@ Sources opens a private project-local Firefox profile for each marketplace throu
 Chats can automatically send a saved initial message or an AI-generated message for each monitored search, using one message mode selected for all monitors, when AI selects a new Kijiji or Facebook Marketplace deal. For AI messages, set a fixed first offer or a range and optional global and monitor-specific instructions. The app uses the configured OpenRouter model and batches queued listings for two minutes; invalid or failed generations are skipped. The first monitor to queue a listing supplies its messaging settings. Leave a fixed message blank to disable messaging for that monitor. Sign in to the matching source browser first. The app sends at most one automatic message per listing, and reports uncertain deliveries for you to check on the marketplace; existing deals are not messaged retroactively. The app must be running. Set separate hourly limits for Kijiji and Facebook in Chats; queued messages wait until the next hour when a limit is reached. Attempts with uncertain outcomes count toward the limit.
 
 Alerts can send newly AI-approved deals to Discord or Telegram while the app is running. In Alerts, connect a Discord channel webhook or a Telegram bot token and chat ID; a test message confirms the connection. For Telegram, create a bot with BotFather and start a chat with it (or add it to a group) before connecting. Credentials are stored in the project-local `.data/` directory. Alerts are sent once when a listing becomes a deal; failed deliveries are not retried.
+
+## Memory settings
+
+Set these environment variables before `npm start` or add them to the Docker Compose `.env` file.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `FMD_MONITOR_CONCURRENCY` | `1` | Maximum simultaneous background marketplace checks. Accepts 1–3. |
+| `FMD_MONITOR_DETAIL_TABS` | `2` | Maximum simultaneous detail tabs per background Facebook or Kijiji check. Accepts 1–3. |
+| `FMD_DB_BUFFER_POOL_SIZE` | `64M` | InnoDB buffer pool for the bundled or native project-local MariaDB. |
 
 ## Updates
 

@@ -258,17 +258,24 @@ def apply_location(driver, location, distance):
 
 
 
-def collect_listing_details(driver, search_handle, links, *, deadline_seconds=300, detail_timeout=20):
+def detail_tab_count(config):
+    tabs = config.get('detail_tabs', 3)
+    if type(tabs) is not int or not 1 <= tabs <= 3:
+        raise ValueError('detail_tabs must be a whole number from 1 to 3.')
+    return tabs
+
+
+def collect_listing_details(driver, search_handle, links, *, deadline_seconds=300, detail_timeout=20, detail_tabs=3):
     results=[]
     failed=0
     consecutive_failures=0
     deadline=time.monotonic()+deadline_seconds
     stopped_early=False
     blocked=False
-    for offset in range(0,len(links),3):
+    for offset in range(0,len(links),detail_tabs):
         pages=[]
         try:
-            for link in links[offset:offset+3]:
+            for link in links[offset:offset+detail_tabs]:
                 if time.monotonic()>=deadline:
                     stopped_early=True
                     break
@@ -317,6 +324,7 @@ def collect_listing_details(driver, search_handle, links, *, deadline_seconds=30
 
 def main():
     config = load_config()
+    detail_tabs = detail_tab_count(config)
     params = {'query': config['search'].strip(), 'exact': 'false'}
     if config.get('min_price') is not None: params['minPrice'] = config['min_price']
     if config.get('max_price') is not None: params['maxPrice'] = config['max_price']
@@ -362,7 +370,8 @@ def main():
             raise RuntimeError('No Marketplace listings appeared. Facebook may require sign-in or show a verification page.')
         search_handle = driver.request('GET', f'/session/{driver.session}/window')
         driver.request_timeout=25
-        results,warning=collect_listing_details(driver,search_handle,links[:config['max_results']])
+        results,warning=collect_listing_details(driver,search_handle,links[:config['max_results']],
+                                              detail_tabs=detail_tabs)
         if warning:print(f'FMD_WARNING: {warning}',file=sys.stderr)
         print(json.dumps(results, indent=2, ensure_ascii=False))
     finally:

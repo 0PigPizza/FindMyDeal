@@ -21,7 +21,8 @@ fi
 db_pid=''
 app_pid=''
 start_database() {
-  mariadbd --datadir="$PWD/.data/mariadb" --socket="$socket" --pid-file="$PWD/.data/mariadb.pid" --skip-networking >> .data/mariadb.log 2>&1 &
+  mariadbd --datadir="$PWD/.data/mariadb" --socket="$socket" --pid-file="$PWD/.data/mariadb.pid" --skip-networking \
+    --innodb-buffer-pool-size="${FMD_DB_BUFFER_POOL_SIZE:-64M}" >> .data/mariadb.log 2>&1 &
   db_pid=$!
 }
 cleanup() {

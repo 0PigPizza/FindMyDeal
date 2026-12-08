@@ -18,7 +18,7 @@ import time
 import urllib.error
 from urllib.parse import quote, urlencode, urlsplit, parse_qs
 
-from facebook_search_test import WebDriver
+from facebook_search_test import WebDriver, detail_tab_count
 
 ROOT = pathlib.Path(__file__).resolve().parent
 RUNTIME = pathlib.Path(os.environ.get('FMD_BROWSER_RUNTIME', ROOT / '.data/browser-runtime/usr'))
@@ -161,6 +161,7 @@ def apply_location(driver, city, radius):
 
 def main():
     config = load_config()
+    detail_tabs = detail_tab_count(config)
     for item in (DRIVER, FIREFOX, PROFILE):
         if not item.exists(): raise RuntimeError(f'Missing {item}. Set up the Kijiji source and Firefox runtime first.')
     lock = PROFILE / '.parentlock'
@@ -226,9 +227,9 @@ def main():
         results = []
         search_handle = driver.request('GET', f'/session/{driver.session}/window')
         selected = links[:config['max_results']]
-        for offset in range(0, len(selected), 3):
+        for offset in range(0, len(selected), detail_tabs):
             pages = []
-            for link in selected[offset:offset + 3]:
+            for link in selected[offset:offset + detail_tabs]:
                 handle = driver.request('POST', f'/session/{driver.session}/window/new', {'type': 'tab'})['handle']
                 driver.request('POST', f'/session/{driver.session}/window', {'handle': handle})
                 driver.navigate(link)

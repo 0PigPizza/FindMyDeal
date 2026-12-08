@@ -1,3 +1,18 @@
+const {Readable}=require('node:stream');
+const {pipeline}=require('node:stream/promises');
+const {scanRows}=require('./database');
+
+function* listingJson(listings) {
+  yield '[';
+  let separator='';
+  for(const [id,listing] of listings){
+    listings.delete(id);
+    yield separator+JSON.stringify(listing);
+    separator=',';
+  }
+  yield ']';
+}
+
 // HTTP routes are registered separately from process startup.
 module.exports = function registerRoutes(app, { pool, worker, ai, alerts, dealFilters, getWorker, imageStorage }) {
 function validate(b) {
@@ -56,7 +71,24 @@ app.patch('/api/monitors/:id/state', async (req,res) => {
 });
 const aiRows=`SELECT d.id,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,d.listing_status,d.first_seen,d.last_seen,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,r.fingerprint AS reviewed_fingerprint,r.verdict,r.reason,r.error AS ai_error FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id JOIN monitors m ON m.id=dm.monitor_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id`;
 function reviewed(row,settings){if(!dealFilters.matches(row,row.filter_options))return {status:'not_reviewed',reason:null,error:null};if(!settings.enabled || !settings.apiKey)return {status:'disabled',reason:null,error:null};let matches=false;try{matches=ai.matchesFingerprint(row,settings);}catch{}return {status:matches?(row.verdict || 'pending'):'pending',reason:matches?row.reason:null,error:matches?row.ai_error:null};}
-app.get('/api/deals/summary', async (req,res) => {try{const kind=req.query.kind==='items'?'items':'deals';const monitors=await pool.query('SELECT id FROM monitors');const rows=await pool.query(aiRows);const settings=ai.getSettings();const counts=new Map(monitors.map(m=>[m.id,0]));for(const row of rows)if(kind==='items'||(dealFilters.matches(row,row.filter_options)&&reviewed(row,settings).status==='deal'))counts.set(row.monitor_id,counts.get(row.monitor_id)+1);res.json([...counts].map(([id,deal_count])=>({id,deal_count})));}catch(e){console.error(e);res.status(503).json({error:'Could not load counts.'});}});
+app.get('/api/deals/summary', async (req,res) => {
+  try {
+    if(req.query.kind==='items'){
+      const counts=await pool.query('SELECT m.id,COUNT(dm.deal_id) AS deal_count FROM monitors m LEFT JOIN deal_matches dm ON dm.monitor_id=m.id GROUP BY m.id');
+      return res.json(counts);
+    }
+    const monitors=await pool.query('SELECT id FROM monitors');
+    const counts=new Map(monitors.map(m=>[m.id,0]));
+    const settings=ai.getSettings();
+    if(settings.enabled && settings.apiKey){
+      await scanRows(pool,aiRows+" WHERE r.verdict='deal'",[],row=>{
+        if(res.destroyed)return false;
+        if(counts.has(row.monitor_id) && reviewed(row,settings).status==='deal')counts.set(row.monitor_id,counts.get(row.monitor_id)+1);
+      });
+    }
+    if(!res.destroyed)res.json([...counts].map(([id,deal_count])=>({id,deal_count})));
+  }catch(e){console.error(e);res.status(503).json({error:'Could not load counts.'});}
+});
 app.get('/api/alerts', (req,res)=>res.json(alerts.publicSettings()));
 app.put('/api/alerts/:service',async(req,res)=>{try{const config=alerts.validate(req.params.service,req.body||{});await alerts.send(req.params.service,config,'FindMyDeal is connected. New deals will appear here.');const settings=alerts.getSettings();settings[req.params.service]=config;alerts.saveSettings(settings);res.json(alerts.publicSettings());}catch(e){res.status(400).json({error:e.message.startsWith('Enter ')||e.message.startsWith('Unknown ')||e.message.includes('rejected the message')?e.message:'Could not connect. Check your details and try again.'});}});
 app.delete('/api/alerts/:service',(req,res)=>{if(!['discord','telegram'].includes(req.params.service))return res.status(400).json({error:'Unknown alert service.'});try{const settings=alerts.getSettings();delete settings[req.params.service];alerts.saveSettings(settings);res.json(alerts.publicSettings());}catch{res.status(503).json({error:'Could not disconnect alerts.'});}});
@@ -105,10 +137,22 @@ app.get('/api/deals', async (req,res) => {
   if(source!==undefined && !['facebook','kijiji','ebay'].includes(source)) return res.status(400).json({error:'Invalid source.'});
   if(listingStatus!==undefined && !['unmarked','messaged','refused','sold'].includes(listingStatus)) return res.status(400).json({error:'Invalid listing status.'});
   try {const where=[],values=[];if(listingStatus!==undefined){where.push('d.listing_status=?');values.push(listingStatus);}if(monitor!==undefined){where.push('dm.monitor_id=?');values.push(monitor);}if(source!==undefined){where.push('d.source=?');values.push(source);}
-    const rows=await pool.query(aiRows+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY d.first_seen DESC,d.id DESC',values),settings=ai.getSettings(),unique=new Map();
-    for(const row of rows){const review=reviewed(row,settings);if(kind==='deals'&&(!dealFilters.matches(row,row.filter_options)||review.status!=='deal'))continue;if(!unique.has(row.id))unique.set(row.id,{id:row.id,source:row.source,url:row.source==='ebay'?row.url.replace(/^https:\/\/(?:www\.)?ebay\.com(?=\/|$)/i,'https://www.ebay.ca'):row.url,title:row.title,price:row.price,description:row.description,item_condition:row.item_condition,listing_status:row.listing_status,first_seen:row.first_seen,last_seen:row.last_seen,has_image:row.has_image,searches:row.search_term,ai_status:review.status,ai_reason:review.reason,ai_error:review.error,item_prompt:row.item_prompt||''});}
-    res.json([...unique.values()]);
-  }catch(e){console.error(e);res.status(503).json({error:'Could not load listings.'});}
+    const settings=ai.getSettings(),unique=new Map();
+    if(kind==='deals'){
+      if(!settings.enabled || !settings.apiKey)return res.json([]);
+      where.push("r.verdict='deal'");
+    }
+    await scanRows(pool,aiRows+(where.length?' WHERE '+where.join(' AND '):'')+' ORDER BY d.first_seen DESC,d.id DESC',values,row=>{
+      if(res.destroyed)return false;
+      if(unique.has(row.id))return;
+      const review=reviewed(row,settings);
+      if(kind==='deals' && review.status!=='deal')return;
+      unique.set(row.id,{id:row.id,source:row.source,url:row.source==='ebay'?row.url.replace(/^https:\/\/(?:www\.)?ebay\.com(?=\/|$)/i,'https://www.ebay.ca'):row.url,title:row.title,price:row.price,description:row.description,item_condition:row.item_condition,listing_status:row.listing_status,first_seen:row.first_seen,last_seen:row.last_seen,has_image:row.has_image,searches:row.search_term,ai_status:review.status,ai_reason:review.reason,ai_error:review.error,item_prompt:row.item_prompt||''});
+    });
+    if(res.destroyed)return;
+    res.type('application/json');
+    await pipeline(Readable.from(listingJson(unique)),res);
+  }catch(e){if(res.destroyed)return;console.error(e);if(res.headersSent)res.destroy(e);else res.status(503).json({error:'Could not load listings.'});}
 });
 app.get('/api/monitor-status', async (req,res) => { try {
   const rows=await pool.query(`SELECT r.monitor_id,r.source,r.status,r.last_checked,r.next_run AS monitor_due,

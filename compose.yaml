@@ -10,6 +10,8 @@ services:
       DB_USER: findmydeal
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       DB_NAME: findmydeal
+      FMD_MONITOR_CONCURRENCY: ${FMD_MONITOR_CONCURRENCY:-1}
+      FMD_MONITOR_DETAIL_TABS: ${FMD_MONITOR_DETAIL_TABS:-2}
     volumes:
       - app-data:/app/.data
     depends_on:
@@ -19,6 +21,7 @@ services:
     image: mariadb:11.4
     pull_policy: never
     restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=${FMD_DB_BUFFER_POOL_SIZE:-64M}"]
     environment:
       MARIADB_DATABASE: findmydeal
       MARIADB_USER: findmydeal

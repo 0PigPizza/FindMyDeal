@@ -1,6 +1,7 @@
 const fs=require('fs');const path=require('path');const crypto=require('crypto');const filters=require('./deal-filters');
 const alerts=require('./alerts');
 const chats=require('./chats');
+const {scanRows}=require('./database');
 const settingsPath=path.join(__dirname,'.data','ai-settings.json');
 const defaultModel='nvidia/nemotron-3.5-super-vl:free';
 function getSettings(){try{return {...{enabled:true,model:defaultModel,apiKey:'',instructions:''},...JSON.parse(fs.readFileSync(settingsPath,'utf8'))};}catch{return {enabled:true,model:defaultModel,apiKey:process.env.OPENROUTER_API_KEY||'',instructions:''};}}
@@ -57,12 +58,18 @@ async function marketAnalysis(rows,settings,search,statistics){
  }
  throw Error('The AI model did not finish its market analysis. Try again or choose another model in AI settings.');
 }
-function selectBatch(pending,waiting,now){
- const groups=new Map();for(const row of pending){if(!groups.has(row.monitor_id))groups.set(row.monitor_id,[]);groups.get(row.monitor_id).push(row);}
+const reviewBatchSize=5;
+function addPending(groups,row){
+ if(!groups.has(row.monitor_id))groups.set(row.monitor_id,[]);
+ const rows=groups.get(row.monitor_id);
+ // One extra row tells the scheduler that this monitor still has a backlog.
+ if(rows.length<=reviewBatchSize)rows.push(row);
+}
+function selectBatch(groups,waiting,now){
  for(const id of waiting.keys())if(!groups.has(id))waiting.delete(id);
  for(const id of groups.keys())if(!waiting.has(id))waiting.set(id,now);
- let chosen=null;for(const [id,rows] of groups){const since=waiting.get(id);if(rows.length>=5||now-since>=30000){if(!chosen||since<chosen.since)chosen={id,rows,since};}}
- if(!chosen)return [];if(chosen.rows.length<=5)waiting.delete(chosen.id);return chosen.rows.slice(0,5);
+ let chosen=null;for(const [id,rows] of groups){const since=waiting.get(id);if(rows.length>=reviewBatchSize||now-since>=30000){if(!chosen||since<chosen.since)chosen={id,rows,since};}}
+ if(!chosen)return [];if(chosen.rows.length<=reviewBatchSize)waiting.delete(chosen.id);return chosen.rows.slice(0,reviewBatchSize);
 }
 async function processBatch(batch,settings,call,save,error,stopped=()=>false){
  if(stopped())return;
@@ -71,11 +78,17 @@ async function processBatch(batch,settings,call,save,error,stopped=()=>false){
 }
 function start(pool,options={}){let stopped=false,busy=false,timer;const call=options.reviewBatch||reviewBatch,waiting=new Map(),inFlight=new Set();
  async function tick(){if(stopped||busy)return;busy=true;try{const settings=(options.getSettings||getSettings)();if(!settings.enabled||!settings.apiKey){waiting.clear();return;}
- const rows=await pool.query(`SELECT m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,r.fingerprint AS reviewed_fingerprint,r.verdict,r.retry_at FROM deal_matches dm JOIN monitors m ON m.id=dm.monitor_id JOIN deals d ON d.id=dm.deal_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id ORDER BY d.first_seen DESC,d.id DESC`);
- const pending=[];for(const row of rows){const hash=fingerprint(row,settings),valid=matchesFingerprint(row,settings);if(valid&&row.reviewed_fingerprint!==hash)await pool.query('UPDATE ai_reviews SET fingerprint=? WHERE deal_id=? AND monitor_id=? AND fingerprint=?',[hash,row.deal_id,row.monitor_id,row.reviewed_fingerprint]);if(!filters.matches(row,row.filter_options)||inFlight.has(`${row.monitor_id}:${row.deal_id}`))continue;if(!valid||!row.verdict||(row.verdict==='error'&&(!row.retry_at||new Date(row.retry_at)<=new Date())))pending.push({...row,hash});}
- const batch=selectBatch(pending,waiting,Date.now());if(!batch.length)return;
+ const groups=new Map(),now=Date.now();
+ await scanRows(pool,`SELECT m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,r.fingerprint AS reviewed_fingerprint,r.verdict,r.retry_at FROM deal_matches dm JOIN monitors m ON m.id=dm.monitor_id JOIN deals d ON d.id=dm.deal_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id ORDER BY d.first_seen DESC,d.id DESC`,[],row=>{
+  if(stopped)return false;
+  if(groups.get(row.monitor_id)?.length>reviewBatchSize || inFlight.has(`${row.monitor_id}:${row.deal_id}`) || !filters.matches(row,row.filter_options))return;
+  const hash=fingerprint(row,settings);
+  if(row.reviewed_fingerprint!==hash || !row.verdict || (row.verdict==='error' && (!row.retry_at || new Date(row.retry_at)<=now)))addPending(groups,{...row,hash});
+ });
+ if(stopped)return;
+ const batch=selectBatch(groups,waiting,Date.now());if(!batch.length)return;
  for(const row of batch)inFlight.add(`${row.monitor_id}:${row.deal_id}`);
  processBatch(batch,settings,call,async(row,decision)=>{const result=await pool.query(`INSERT INTO ai_reviews(deal_id,monitor_id,fingerprint,verdict,reason,error,retry_at) SELECT ?,?,?,?,?,NULL,NULL FROM deal_matches WHERE deal_id=? AND monitor_id=? ON DUPLICATE KEY UPDATE fingerprint=VALUES(fingerprint),verdict=VALUES(verdict),reason=VALUES(reason),error=NULL,retry_at=NULL`,[row.deal_id,row.monitor_id,row.hash,decision.deal?'deal':'not_deal',decision.reason.slice(0,1000),row.deal_id,row.monitor_id]);if(result.affectedRows && decision.deal && row.verdict!=='deal'){try{await chats.enqueue(pool,row);}catch(e){console.error('Chat queue:',e.message);}void alerts.notify(row);}},async(row,e)=>pool.query(`INSERT INTO ai_reviews(deal_id,monitor_id,fingerprint,verdict,reason,error,retry_at) SELECT ?,?,?,'error',NULL,?,DATE_ADD(NOW(),INTERVAL ? MINUTE) FROM deal_matches WHERE deal_id=? AND monitor_id=? ON DUPLICATE KEY UPDATE fingerprint=VALUES(fingerprint),verdict='error',reason=NULL,error=VALUES(error),retry_at=VALUES(retry_at)`,[row.deal_id,row.monitor_id,row.hash,String(e.message||'AI review failed.').slice(0,500),/rate limit/i.test(e.message||'')?60:5,row.deal_id,row.monitor_id]),()=>stopped).catch(e=>console.error('AI worker:',e.message)).finally(()=>{for(const row of batch)inFlight.delete(`${row.monitor_id}:${row.deal_id}`);});
- }catch(e){if(!stopped)console.error('AI worker:',e.message);}finally{busy=false;if(!stopped){const deadline=Math.min(...[...waiting.values()].map(time=>time+30000));timer=setTimeout(tick,Math.max(0,Math.min(1000,deadline-Date.now())));}}}
+ }catch(e){if(!stopped)console.error('AI worker:',e.message);}finally{busy=false;if(!stopped){let deadline=Infinity;for(const since of waiting.values())deadline=Math.min(deadline,since+30000);timer=setTimeout(tick,Math.max(0,Math.min(1000,deadline-Date.now())));}}}
  timer=setTimeout(tick,1000);return ()=>{stopped=true;clearTimeout(timer);};}
-module.exports={getSettings,saveSettings,publicSettings,init,start,fingerprint,legacyFingerprint,matchesFingerprint,reviewBatch,marketAnalysis,planInstant,defaultModel,selectBatch,processBatch,IncompleteReviewError,context};
+module.exports={getSettings,saveSettings,publicSettings,init,start,fingerprint,legacyFingerprint,matchesFingerprint,reviewBatch,marketAnalysis,planInstant,defaultModel,addPending,selectBatch,processBatch,IncompleteReviewError,context};

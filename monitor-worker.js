@@ -7,6 +7,7 @@ const { spawn, spawnSync } = require('child_process');
 const root = __dirname;
 const names = { 'Facebook Marketplace': 'facebook', Kijiji: 'kijiji', eBay: 'ebay' };
 const scripts = { facebook: 'facebook_search_test', kijiji: 'kijiji_search_test', ebay: 'ebay_search_test' };
+const sourceOrder = ['ebay', 'facebook', 'kijiji'];
 const facebookDistances = [1, 2, 5, 10, 20, 40, 60, 80, 100, 250, 500];
 const ebayDistances = [10, 25, 50, 100, 200, 500, 1000];
 const ebayBrowserFailure = /NS_ERROR_OUT_OF_MEMORY|out of memory|browsing context.*discarded|no such window|failed to decode response from marionette|tried to run command without establishing a connection/i;
@@ -74,9 +75,9 @@ function runScript(source, settings, setChild) {
 // Weighted fair scheduling gives each monitor turns in proportion to its priority.
 function chooseNext(rows,lastSource=null) {
   if (!rows.length) return null;
-  const monitors=new Map(),sources=['ebay','facebook','kijiji'];
-  const start=(sources.indexOf(lastSource)+1)%sources.length;
-  const sourceRank=source=>{const index=sources.indexOf(source);return index<0?sources.length:(index-start+sources.length)%sources.length;};
+  const monitors=new Map();
+  const start=(sourceOrder.indexOf(lastSource)+1)%sourceOrder.length;
+  const sourceRank=source=>{const index=sourceOrder.indexOf(source);return index<0?sourceOrder.length:(index-start+sourceOrder.length)%sourceOrder.length;};
   for(const row of rows){const previous=monitors.get(row.id);const time=row.last_checked==null?-Infinity:new Date(row.last_checked).getTime(),previousTime=previous?.last_checked==null?-Infinity:new Date(previous.last_checked).getTime();if(!previous || time<previousTime || (time===previousTime && sourceRank(row.source)<sourceRank(previous.source)))monitors.set(row.id,row);}
   const candidates=[...monitors.values()];
   const known=candidates.filter(row=>row.schedule_pass!=null).map(row=>Number(row.schedule_pass));
@@ -106,6 +107,11 @@ async function init(pool) {
 function start(pool, profiles, options={}) {
   const search = options.search || runScript;
   const connected = options.connected || (source => { const check=spawnSync('python3',[path.join(root,'scripts',`${source}-session.py`),path.join(root,'.data/profiles',source)],{encoding:'utf8',timeout:3000}); return check.status===0 && check.stdout.trim()==='yes'; });
+  const configuredJobs=Number(process.env.FMD_MONITOR_CONCURRENCY);
+  const maxJobs=options.maxJobs ?? ([1,2,3].includes(configuredJobs)?configuredJobs:1);
+  const configuredTabs=Number(process.env.FMD_MONITOR_DETAIL_TABS);
+  const detailTabs=[1,2,3].includes(configuredTabs)?configuredTabs:2;
+  let nextSource=0;
   let timer, stopped=false, polling=false, paused=false;
   const active=new Map();
   async function tick() {
@@ -117,20 +123,27 @@ function start(pool, profiles, options={}) {
         let chosen; try { chosen=JSON.parse(monitor.marketplaces); } catch { continue; }
         for(const name of chosen) if(names[name]) await pool.query('INSERT IGNORE INTO monitor_runs (monitor_id,source) VALUES (?,?)',[monitor.id,names[name]]);
       }
+      if(stopped || paused || active.size>=maxJobs)return;
       const schedules=await pool.query("SELECT q.source,CASE WHEN q.source='ebay' AND q.consecutive_403>0 AND q.blocked_until IS NOT NULL THEN GREATEST(0,COALESCE(TIMESTAMPDIFF(MICROSECOND,NOW(3),q.blocked_until),0)) ELSE GREATEST(COALESCE(TIMESTAMPDIFF(MICROSECOND,NOW(3),DATE_ADD(q.last_finished,INTERVAL s.delay_seconds SECOND)),0),COALESCE(TIMESTAMPDIFF(MICROSECOND,NOW(3),q.blocked_until),0)) END AS wait_us,GREATEST(0,COALESCE(TIMESTAMPDIFF(MICROSECOND,NOW(3),q.blocked_until),0)) AS blocked_us FROM search_source_schedule q JOIN search_settings s ON s.id=1");
       const due=await pool.query("SELECT m.*,r.source,r.last_checked,r.schedule_pass AS source_pass FROM monitor_runs r JOIN monitors m ON m.id=r.monitor_id WHERE m.enabled=1 AND r.next_run<=NOW() ORDER BY r.next_run,r.monitor_id");
-      for(const schedule of schedules){
-        const source=schedule.source;if(stopped || paused || active.has(source))continue;
+      const rotation=[...sourceOrder.slice(nextSource),...sourceOrder.slice(0,nextSource)];
+      const soleMonitor=monitors.filter(row=>Number(row.enabled)===1).length===1;
+      for(const source of rotation){
+        if(stopped || paused || active.size>=maxJobs)break;
+        const schedule=schedules.find(row=>row.source===source);
+        if(!schedule || active.has(source))continue;
         const candidates=due.filter(row=>row.source===source).map(row=>({...row,schedule_pass:row.source_pass}));
         const next=chooseNext(candidates);if(!next)continue;
         // A newly enabled sole monitor gets its first turn immediately. Marketplace
         // blocks still apply; subsequent turns follow the normal source delay.
-        const firstSoleTurn=monitors.filter(row=>Number(row.enabled)===1).length===1 && next.row.source_pass==null && Number(schedule.blocked_us || 0)===0;
+        const firstSoleTurn=soleMonitor && next.row.source_pass==null && Number(schedule.blocked_us || 0)===0;
         if(Number(schedule.wait_us)>0 && !firstSoleTurn)continue;
         const monitor=next.row,job={id:Number(monitor.id),revision:Number(monitor.revision),cancelled:false,child:null};
         active.set(source,job);
         try{await pool.query('UPDATE monitor_runs SET schedule_pass=? WHERE monitor_id=? AND source=?',[next.pass,monitor.id,source]);}
         catch(e){active.delete(source);throw e;}
+        if(stopped || paused || job.cancelled){active.delete(source);continue;}
+        nextSource=(sourceOrder.indexOf(source)+1)%sourceOrder.length;
         runJob(monitor,source,job).catch(e=>{if(!stopped)console.error('Monitor worker:',e.message);}).finally(()=>{if(active.get(source)===job)active.delete(source);});
       }
     } catch(e) { if(!stopped) console.error('Monitor worker:',e.message); }
@@ -139,6 +152,7 @@ function start(pool, profiles, options={}) {
   async function runJob(monitor,source,job) {
       let settings;
       try { settings=settingsFor(monitor,source); } catch(e) { await finish(monitor,source,'error',e.message); return; }
+      if(source!=='ebay')settings.detail_tabs=detailTabs;
       if (!profiles.tryAcquire(source)) { await pool.query("UPDATE monitor_runs SET status='waiting',error=?,next_run=DATE_ADD(NOW(),INTERVAL 10 SECOND) WHERE monitor_id=? AND source=?",['Browser profile is in use.',monitor.id,source]); return; }
       try {
         if(!connected(source)) { await finish(monitor,source,'error','Connect this source in Sources before monitoring.'); return; }
@@ -147,7 +161,7 @@ function start(pool, profiles, options={}) {
         const scheduled=await pool.query('UPDATE search_source_schedule SET last_finished=NOW(3) WHERE source=? AND EXISTS (SELECT 1 FROM monitors WHERE id=? AND enabled=1 AND revision=?)',[source,monitor.id,job.revision]);
         if(!scheduled.affectedRows || job.cancelled || stopped) return;
         if(source==='ebay'){
-          const cached=await pool.query("SELECT d.id,d.url,d.price,d.ebay_summary_signature,TIMESTAMPDIFF(SECOND,d.ebay_details_checked,NOW()) AS age_seconds FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id WHERE d.source='ebay' AND dm.monitor_id=? AND d.ebay_summary_signature IS NOT NULL AND d.ebay_details_checked IS NOT NULL",[monitor.id]);
+          const cached=await pool.query("SELECT d.id,d.url,d.price,d.ebay_summary_signature,TIMESTAMPDIFF(SECOND,d.ebay_details_checked,NOW()) AS age_seconds FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id WHERE d.source='ebay' AND dm.monitor_id=? AND d.ebay_summary_signature IS NOT NULL AND d.ebay_details_checked>DATE_SUB(NOW(),INTERVAL 1 DAY) AND d.ebay_details_checked<=NOW()",[monitor.id]);
           settings.cached_listings={};for(const row of cached){const id=listingId('ebay',row.url);if(id)settings.cached_listings[id]={id:Number(row.id),price:row.price,signature:row.ebay_summary_signature,age_seconds:Number(row.age_seconds)};}
         }
         let items;

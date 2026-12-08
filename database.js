@@ -1,7 +1,22 @@
 const mariadb = require('mariadb');
 
 function createPool() {
-  return mariadb.createPool({host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306), ...(process.env.DB_SOCKET ? {socketPath: process.env.DB_SOCKET} : {}), user: process.env.DB_USER || 'findmydeal', password: process.env.DB_PASSWORD || '', database: process.env.DB_NAME || 'findmydeal', connectionLimit: 5, bigIntAsNumber: true});
+  return mariadb.createPool({host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306), ...(process.env.DB_SOCKET ? {socketPath: process.env.DB_SOCKET} : {}), user: process.env.DB_USER || 'findmydeal', password: process.env.DB_PASSWORD || '', database: process.env.DB_NAME || 'findmydeal', connectionLimit: 5, minimumIdle: 1, idleTimeout: 30, bigIntAsNumber: true});
+}
+
+async function scanRows(pool, sql, values, visit) {
+  const connection = await pool.getConnection();
+  let stream;
+  try {
+    stream = connection.queryStream(sql, values);
+    for await (const row of stream) {
+      if (visit(row) === false) break;
+    }
+  } finally {
+    // The connector must drain any unread packets before reusing this connection.
+    stream?.close();
+    await connection.release();
+  }
 }
 
 async function init(pool) {
@@ -10,4 +25,4 @@ async function init(pool) {
   await pool.query('ALTER TABLE monitors ADD COLUMN IF NOT EXISTS filter_options LONGTEXT NULL');
 }
 
-module.exports = { createPool, init };
+module.exports = { createPool, init, scanRows };
