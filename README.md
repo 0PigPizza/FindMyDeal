@@ -53,6 +53,10 @@ The **Update now** button installs an available update even when automatic updat
 
 Container releases are built from a draft: create a draft release and run the **Build release containers** GitHub Actions workflow with its tag. The workflow attaches the verified images before publishing the release.
 
+### Dataset storage
+
+In Items, choose whether monitored listings save images and descriptions. Both are enabled by default. Turning a setting off leaves existing data in place; use the delete buttons to remove that field from all monitored listings. Image deletion includes referenced files on the configured SMB share. If saving stays enabled, a later search can add the data again. Descriptions are used by description filters and AI reviews, so disabling or deleting them can change results. Instant searches are not saved to the monitored dataset.
+
 ### SMB image storage
 
 In Updates, enter an SMB share (`//server/share`), username and password (or leave them blank for a public share), then connect storage. Install `smbclient` on native installations; it is included in the container image. FindMyDeal moves existing listing images to the share after verifying each uploaded image, and stores new images there too. If the share is unavailable, images remain local until it returns; images already moved are unavailable until it reconnects. Listing details, messages, settings, and MariaDB remain local. A share containing active images cannot be switched until the images are migrated separately. SMB storage is not a backup; protect the share independently.

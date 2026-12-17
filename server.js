@@ -17,6 +17,7 @@ let stopWorker=Object.assign(()=>{}, {cancel:()=>{}}),stopAi=()=>{},stopChats=()
 const imageStorage=require('./image-storage').create(pool);
 chats.routes(app,pool);
 imageStorage.routes(app);
+require('./dataset-settings').routes(app,{pool,imageStorage,getWorker:()=>stopWorker});
 require('./routes')(app, {pool, worker, ai, alerts, dealFilters, getWorker:()=>stopWorker,imageStorage});
 require('./instant')(app, {worker, ai, profiles:sources, getWorker:()=>stopWorker});
 const server = require('http').createServer(app);

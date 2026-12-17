@@ -36,6 +36,18 @@ def main(request):
         if not re.fullmatch('[a-f0-9]{64}', key):
             raise ValueError('Invalid image key.')
         remote = 'findmydeal-image-' + key + '.jpg'
+        if request['operation'] == 'delete':
+            # A previous attempt may have deleted the file before its database update.
+            try:
+                call('get ' + remote + ' -')
+            except RuntimeError:
+                # Only ignore a missing file, not a disconnected or inaccessible share.
+                result = subprocess.run(['smbclient', settings['share'], *authentication, '-q', '-c', 'ls ' + remote], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                if b'NT_STATUS_NO_SUCH_FILE' in result.stdout + result.stderr or b'NT_STATUS_OBJECT_NAME_NOT_FOUND' in result.stdout + result.stderr:
+                    return {}
+                raise
+            call('del ' + remote)
+            return {}
         if request['operation'] == 'put':
             data = base64.b64decode(request['data'], validate=True)
             if hashlib.sha256(data).hexdigest() != key:

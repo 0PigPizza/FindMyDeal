@@ -16,7 +16,18 @@ function create(pool,{run=call,load=read,write=save}={}){
  }
  function start(){async function tick(){const count=await transfer();if(!stopped)timer=setTimeout(tick,error?30000:count?500:10000);}timer=setTimeout(tick,2000);return()=>{stopped=true;clearTimeout(timer);};}
  async function get(key){const s=load();if(!s.share)throw Error('SMB storage is not configured.');const result=await run('get',s,key);const image=Buffer.from(result.data||'','base64');if(crypto.createHash('sha256').update(image).digest('hex')!==key)throw Error('SMB image verification failed.');return image;}
+ async function deleteAll(){
+  if(busy)throw Error('Image transfer is in progress. Try again shortly.');
+  busy=true;
+  try{
+   const rows=await pool.query('SELECT DISTINCT thumbnail_key FROM deals WHERE thumbnail_key IS NOT NULL');
+   const settings=load();
+   if(rows.length&&!settings.share)throw Error('SMB storage is not configured; remote images were not deleted.');
+   for(const row of rows){await run('delete',settings,row.thumbnail_key);await pool.query('UPDATE deals SET thumbnail_key=NULL WHERE thumbnail_key=?',[row.thumbnail_key]);}
+   await pool.query('UPDATE deals SET thumbnail=NULL WHERE thumbnail IS NOT NULL');
+  }finally{busy=false;}
+ }
  function routes(app){app.get('/api/image-storage',async(_req,res)=>{try{const settings=load(),rows=await pool.query('SELECT COUNT(thumbnail) AS local_count,COUNT(thumbnail_key) AS remote_count FROM deals');res.json({share:settings.share||'',username:settings.username||'',domain:settings.domain||'',hasPassword:!!settings.password,localCount:Number(rows[0].local_count),remoteCount:Number(rows[0].remote_count),busy,error});}catch{res.status(503).json({error:'Could not load storage settings.'});}});app.put('/api/image-storage',async(req,res)=>{if(busy)return res.status(409).json({error:'Image transfer is in progress. Try again shortly.'});busy=true;try{const previous=load(),next=validate(req.body||{},previous);if(previous.share&&previous.share!==next.share){const count=await pool.query('SELECT COUNT(*) AS count FROM deals WHERE thumbnail_key IS NOT NULL');if(Number(count[0].count)>0)return res.status(400).json({error:'The current share contains images in use. Keep the same share.'});}await run('check',next);write(next);error=null;res.json({ok:true});}catch(e){res.status(400).json({error:e.message});}finally{busy=false;}});}
- return {start,transfer,get,routes};
+ return {start,transfer,get,deleteAll,routes};
 }
 module.exports={create,validate,call};

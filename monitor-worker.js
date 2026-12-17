@@ -3,6 +3,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const sharp = require('sharp');
+const datasetSettings = require('./dataset-settings');
 const { spawn, spawnSync } = require('child_process');
 const root = __dirname;
 const names = { 'Facebook Marketplace': 'facebook', Kijiji: 'kijiji', eBay: 'ebay' };
@@ -181,6 +182,7 @@ function start(pool, profiles, options={}) {
         if (stopped || job.cancelled) return;
         const current=await pool.query('SELECT revision,enabled FROM monitors WHERE id=?',[monitor.id]);
         if(!current.length || !current[0].enabled || Number(current[0].revision)!==job.revision) return;
+        const savedFields=datasetSettings.read();
         const imageJobs=[];
         for(const item of items) {
           if(stopped || job.cancelled) break;
@@ -193,16 +195,16 @@ function start(pool, profiles, options={}) {
           const externalId=listingId(source,url.href);
           const found=await pool.query('SELECT id,(thumbnail IS NOT NULL OR thumbnail_key IS NOT NULL) AS has_image FROM deals WHERE source=? AND (url_hash=?'+(externalId?' OR url REGEXP ?':'')+') ORDER BY id LIMIT 1',externalId?[source,hash,`/${externalId}([/?#]|$)`]:[source,hash]);
           if(found.length) {
-            await pool.query(`UPDATE deals SET title=?,price=?,description=${source==='ebay'?'COALESCE(?,description)':'?'},item_condition=COALESCE(?,item_condition),last_seen=CURRENT_TIMESTAMP WHERE id=?`,[item.title.slice(0,5000),typeof item.price==='string'?item.price.slice(0,255):null,typeof item.description==='string'?item.description.slice(0,500000):null,typeof item.item_condition==='string'?item.item_condition.slice(0,255):null,found[0].id]);
+            await pool.query(`UPDATE deals SET title=?,price=?,description=${source==='ebay' || !savedFields.descriptions?'COALESCE(?,description)':'?'},item_condition=COALESCE(?,item_condition),last_seen=CURRENT_TIMESTAMP WHERE id=?`,[item.title.slice(0,5000),typeof item.price==='string'?item.price.slice(0,255):null,savedFields.descriptions && typeof item.description==='string'?item.description.slice(0,500000):null,typeof item.item_condition==='string'?item.item_condition.slice(0,255):null,found[0].id]);
             await pool.query('INSERT IGNORE INTO deal_matches (deal_id,monitor_id) SELECT ?,id FROM monitors WHERE id=? AND enabled=1 AND revision=?',[found[0].id,monitor.id,job.revision]);
             if(source==='ebay' && typeof item.description==='string' && item.description.trim() && /^[a-f0-9]{64}$/.test(item.summary_signature||''))await pool.query('UPDATE deals SET ebay_summary_signature=?,ebay_details_checked=NOW() WHERE id=?',[item.summary_signature,found[0].id]);
-            if(!found[0].has_image && item.image_url)imageJobs.push([found[0].id,item.image_url]);
+            if(savedFields.images && !found[0].has_image && item.image_url)imageJobs.push([found[0].id,item.image_url]);
             continue;
           }
-          await pool.query('INSERT INTO deals (source,url_hash,url,title,price,description,item_condition) SELECT ?,?,?,?,?,?,? FROM monitors WHERE id=? AND enabled=1 AND revision=? ON DUPLICATE KEY UPDATE title=VALUES(title),price=VALUES(price),description=VALUES(description),item_condition=COALESCE(VALUES(item_condition),item_condition),last_seen=CURRENT_TIMESTAMP',[source,hash,url.href,item.title.slice(0,5000),typeof item.price==='string'?item.price.slice(0,255):null,typeof item.description==='string'?item.description.slice(0,500000):null,typeof item.item_condition==='string'?item.item_condition.slice(0,255):null,monitor.id,job.revision]);
+          await pool.query('INSERT INTO deals (source,url_hash,url,title,price,description,item_condition) SELECT ?,?,?,?,?,?,? FROM monitors WHERE id=? AND enabled=1 AND revision=? ON DUPLICATE KEY UPDATE title=VALUES(title),price=VALUES(price),description=COALESCE(VALUES(description),description),item_condition=COALESCE(VALUES(item_condition),item_condition),last_seen=CURRENT_TIMESTAMP',[source,hash,url.href,item.title.slice(0,5000),typeof item.price==='string'?item.price.slice(0,255):null,savedFields.descriptions && typeof item.description==='string'?item.description.slice(0,500000):null,typeof item.item_condition==='string'?item.item_condition.slice(0,255):null,monitor.id,job.revision]);
           await pool.query('INSERT IGNORE INTO deal_matches (deal_id,monitor_id) SELECT d.id,m.id FROM deals d JOIN monitors m ON m.id=? AND m.enabled=1 AND m.revision=? WHERE d.source=? AND d.url_hash=?',[monitor.id,job.revision,source,hash]);
           if(source==='ebay' && typeof item.description==='string' && item.description.trim() && /^[a-f0-9]{64}$/.test(item.summary_signature||''))await pool.query("UPDATE deals SET ebay_summary_signature=?,ebay_details_checked=NOW() WHERE source='ebay' AND url_hash=?",[item.summary_signature,hash]);
-          if(item.image_url){const rows=await pool.query('SELECT id,(thumbnail IS NOT NULL OR thumbnail_key IS NOT NULL) AS has_image FROM deals WHERE source=? AND url_hash=?',[source,hash]);if(rows.length&&!rows[0].has_image)imageJobs.push([rows[0].id,item.image_url]);}
+          if(savedFields.images && item.image_url){const rows=await pool.query('SELECT id,(thumbnail IS NOT NULL OR thumbnail_key IS NOT NULL) AS has_image FROM deals WHERE source=? AND url_hash=?',[source,hash]);if(rows.length&&!rows[0].has_image)imageJobs.push([rows[0].id,item.image_url]);}
         }
         for(let i=0;i<imageJobs.length && !stopped && !job.cancelled;i+=3) await Promise.all(imageJobs.slice(i,i+3).map(async([id,url])=>{const image=await thumbnail(source,url);if(image)await pool.query('UPDATE deals SET thumbnail=? WHERE id=? AND thumbnail IS NULL AND thumbnail_key IS NULL',[image,id]);}));
         await finish(monitor,source,items.warning?'error':'ready',items.warning||null,items.warning?300:0);
