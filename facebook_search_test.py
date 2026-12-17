@@ -142,6 +142,11 @@ const price = priceLine?.match(/^(?:(?:[A-Z]{0,3}\s*)?\$\s*[\d,.]+|free)/i)?.[0]
 let details = heading;
 while (details && (!details.innerText.includes('Location is approximate') && !details.innerText.includes('Seller information'))) details = details.parentElement;
 const text = details?.innerText || '';
+const detailLines=text.split('\n').map(x=>x.trim()).filter(Boolean);
+const locationIndex=detailLines.findIndex(x=>/^location is approximate/i.test(x));
+const listedIn=lines.find(x=>/^listed\s+.+?\s+in\s+.+/i.test(x));
+const nearLocation=locationIndex>0 ? detailLines[locationIndex-1] : '';
+const listingLocation=(/^[^,\n]{2,80},\s*[^,\n]{2,80}$/.test(nearLocation) ? nearLocation : listedIn?.replace(/^listed\s+.+?\s+in\s+/i,'')) || null;
 let description = text.split('\n').map(x => x.trim()).filter(Boolean);
 if (description[0] === 'Details') description.shift();
 const conditionIndex=description.findIndex(x=>/^condition:?$/i.test(x));
@@ -152,7 +157,7 @@ if (stop >= 0) description = description.slice(0, stop);
 description = description.filter(x => !/^(?:See more|See less|View listing location)$/.test(x));
 const photos = [...document.querySelectorAll('img')].filter(img => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 && img.getBoundingClientRect().width >= 150 && img.getBoundingClientRect().height >= 150 && /(^|\.)fbcdn\.net$/i.test(new URL(img.currentSrc || img.src, location.href).hostname));
 photos.sort((a,b) => b.getBoundingClientRect().width*b.getBoundingClientRect().height - a.getBoundingClientRect().width*a.getBoundingClientRect().height);
-return {title:title.innerText.trim(), price, description:description.join('\n').slice(0,50000) || null, image_url:photos[0]?.currentSrc || photos[0]?.src || null, item_condition:condition};'''
+return {listing_location:listingLocation, title:title.innerText.trim(), price, description:description.join('\n').slice(0,50000) || null, image_url:photos[0]?.currentSrc || photos[0]?.src || null, item_condition:condition};'''
 
 
 def load_config():

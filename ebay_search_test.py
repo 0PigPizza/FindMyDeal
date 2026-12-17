@@ -49,7 +49,10 @@ const price=document.querySelector('[data-testid="x-price-primary"] .x-price-pri
 if(!title || !price || !title.innerText.trim() || !price.innerText.trim()) return null;
 const condition=document.querySelector('[data-testid="x-item-condition"] .x-item-condition-text [data-testid="ux-textual-display"] .ux-textspans, .x-item-condition-text .ux-textspans')?.textContent?.trim() || null;
 const approximate=document.querySelector('.x-price-approx')?.textContent?.trim() || null;
-return {title:title.innerText.trim(),price:price.innerText.trim(),price_approx:approximate || null,description:null,image_url:document.querySelector('meta[property="og:image"]')?.content || null,item_condition:condition};'''
+const locationLabel=[...document.querySelectorAll('span,div')].find(e=>e.children.length===0 && /^located in:?$/i.test(e.textContent?.trim() || ''));
+let listingLocation=null;
+for(let node=locationLabel;node && !listingLocation;node=node.parentElement){const text=node.innerText?.trim() || '';const match=text.match(/(?:^|\n)\s*located in:\s*([^\n]+)/i);if(match)listingLocation=match[1].trim();if(text.length>500)break;}
+return {listing_location:listingLocation,title:title.innerText.trim(),price:price.innerText.trim(),price_approx:approximate || null,description:null,image_url:document.querySelector('meta[property="og:image"]')?.content || null,item_condition:condition};'''
 SEARCH_OUTCOME = r'''if (performance.timeOrigin === arguments[0] || location.pathname !== '/sch/i.html') return null;
 if (document.readyState === 'complete' && /^Error Page\s*\|\s*eBay$/i.test(document.title)) return {error:true, status:performance.getEntriesByType('navigation')[0]?.responseStatus || null};
 const links = (() => {''' + SEARCH_LINKS + r'''})();

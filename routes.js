@@ -69,7 +69,7 @@ app.patch('/api/monitors/:id/state', async (req,res) => {
   } catch(e) { if(connection) await connection.rollback().catch(()=>{});console.error(e);res.status(503).json({error:'Could not change monitor state.'}); }
   finally { if(connection) connection.release(); }
 });
-const aiRows=`SELECT d.id,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,d.listing_status,d.first_seen,d.last_seen,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,r.fingerprint AS reviewed_fingerprint,r.verdict,r.reason,r.error AS ai_error FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id JOIN monitors m ON m.id=dm.monitor_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id`;
+const aiRows=`SELECT d.id,d.id AS deal_id,d.source,d.url,d.title,d.price,d.description,d.item_condition,d.listing_location,d.listing_status,d.first_seen,d.last_seen,(d.thumbnail IS NOT NULL OR d.thumbnail_key IS NOT NULL) AS has_image,m.id AS monitor_id,m.search_term,m.marketplaces,m.min_price,m.max_price,m.max_distance,m.sort_by,m.max_items,m.interval_seconds,m.filter_options,m.ai_prompt AS monitor_prompt,dm.ai_prompt AS item_prompt,r.fingerprint AS reviewed_fingerprint,r.verdict,r.reason,r.error AS ai_error FROM deals d JOIN deal_matches dm ON dm.deal_id=d.id JOIN monitors m ON m.id=dm.monitor_id LEFT JOIN ai_reviews r ON r.deal_id=d.id AND r.monitor_id=m.id`;
 function reviewed(row,settings){if(!dealFilters.matches(row,row.filter_options))return {status:'not_reviewed',reason:null,error:null};if(!settings.enabled || !settings.apiKey)return {status:'disabled',reason:null,error:null};let matches=false;try{matches=ai.matchesFingerprint(row,settings);}catch{}return {status:matches?(row.verdict || 'pending'):'pending',reason:matches?row.reason:null,error:matches?row.ai_error:null};}
 app.get('/api/deals/summary', async (req,res) => {
   try {
@@ -147,7 +147,7 @@ app.get('/api/deals', async (req,res) => {
       if(unique.has(row.id))return;
       const review=reviewed(row,settings);
       if(kind==='deals' && review.status!=='deal')return;
-      unique.set(row.id,{id:row.id,source:row.source,url:row.source==='ebay'?row.url.replace(/^https:\/\/(?:www\.)?ebay\.com(?=\/|$)/i,'https://www.ebay.ca'):row.url,title:row.title,price:row.price,description:row.description,item_condition:row.item_condition,listing_status:row.listing_status,first_seen:row.first_seen,last_seen:row.last_seen,has_image:row.has_image,searches:row.search_term,ai_status:review.status,ai_reason:review.reason,ai_error:review.error,item_prompt:row.item_prompt||''});
+      unique.set(row.id,{id:row.id,source:row.source,url:row.source==='ebay'?row.url.replace(/^https:\/\/(?:www\.)?ebay\.com(?=\/|$)/i,'https://www.ebay.ca'):row.url,title:row.title,price:row.price,description:row.description,item_condition:row.item_condition,listing_location:row.listing_location,listing_status:row.listing_status,first_seen:row.first_seen,last_seen:row.last_seen,has_image:row.has_image,searches:row.search_term,ai_status:review.status,ai_reason:review.reason,ai_error:review.error,item_prompt:row.item_prompt||''});
     });
     if(res.destroyed)return;
     res.type('application/json');

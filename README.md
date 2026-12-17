@@ -55,7 +55,7 @@ Container releases are built from a draft: create a draft release and run the **
 
 ### Dataset storage
 
-In Items, choose whether monitored listings save images and descriptions. Both are enabled by default. Turning a setting off leaves existing data in place; use the delete buttons to remove that field from all monitored listings. Image deletion includes referenced files on the configured SMB share. If saving stays enabled, a later search can add the data again. Descriptions are used by description filters and AI reviews, so disabling or deleting them can change results. Instant searches are not saved to the monitored dataset.
+In Items, choose whether monitored listings save images, descriptions, and locations. All are enabled by default. Turning a setting off leaves existing data in place; use the delete buttons to remove that field from all monitored listings. Image deletion includes referenced files on the configured SMB share. If saving stays enabled, a later search can add the data again. Listing locations are shown when available and are collected on future searches for existing listings. Descriptions are used by description filters and AI reviews, so disabling or deleting them can change results. Instant searches are not saved to the monitored dataset.
 
 ### SMB image storage
 

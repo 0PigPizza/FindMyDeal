@@ -9,3 +9,5 @@ The relay is maintained as a separate Site source repository. Its `.openai/hosti
 Queued searches remain available while the bridge is offline and resume after it reconnects, subject to the one-hour expiry. The bridge uses the search ID to reconnect to an existing Instant search after a restart. Update both the FindMyDeal app and the bridge script when upgrading. If the app itself restarts, an interrupted search may run again.
 
 Both ChatGPT search modes accept optional `additionalSettings` for price, distance, listing limit, sort order, filters, and AI review instructions. Explicit settings override AI-inferred choices. Search and result tools wait up to 25 seconds for completion by default; longer searches return a search ID so the next call can wait again. The wait is bounded by the tool request and does not guarantee a single call for long searches.
+
+Instant results include all available listing fields, including descriptions, image URLs, and listing locations. The app and bridge must both be updated and restarted to provide these fields. Locations are supplied by the marketplaces and may be approximate or unavailable.

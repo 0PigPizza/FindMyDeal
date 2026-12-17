@@ -60,7 +60,8 @@ const image=document.querySelector('meta[property="og:image"]')?.content || null
 const label=[...document.querySelectorAll('span,div,dt,p')].find(e=>e.children.length===0 && /^condition:?$/i.test(e.innerText?.trim() || ''));
 let parent=label,condition=null;
 for(let i=0;parent && i<5;i++,parent=parent.parentElement){const lines=parent.innerText?.split('\n').map(x=>x.trim()).filter(Boolean)||[];const index=lines.findIndex(x=>/^condition:?$/i.test(x));if(index>=0 && lines[index+1]){condition=lines[index+1];break;}}
-return {title: title.innerText.trim(), price: price.innerText.trim(), description: description.innerText.trim() || null, image_url:image,item_condition:condition};'''
+const listingLocation=document.querySelector('[data-testid="vip-location"], [data-testid="location-address"], [data-testid="listing-location"]')?.innerText?.trim() || null;
+return {listing_location:listingLocation, title: title.innerText.trim(), price: price.innerText.trim(), description: description.innerText.trim() || null, image_url:image,item_condition:condition};'''
 
 
 def load_config():
